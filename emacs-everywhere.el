@@ -718,14 +718,39 @@ Please go to 'System Preferences > Security & Privacy > Privacy > Accessibility'
        :title window-title
        :geometry window-geometry))))
 
+(defun emacs-everywhere--osascript-readable-p (file)
+  "Return non-nil when FILE is a readable compiled AppleScript."
+  (and (file-exists-p file)
+       (eq 0 (call-process "osadecompile" nil nil nil file))))
+
+(defun emacs-everywhere--compile-osascript (file source)
+  "Compile AppleScript SOURCE into FILE, checking the result before replacement."
+  (let ((compiled (make-temp-file
+                   (expand-file-name ".emacs-everywhere-" default-directory))))
+    (unwind-protect
+        (with-temp-buffer
+          (write-region source nil (concat file ".applescript"))
+          (let ((status (call-process "osacompile" nil '(t t) nil
+                                      "-o" compiled (concat file ".applescript"))))
+            (unless (eq status 0)
+              (error "Failed to compile AppleScript helper %s (%s): %s"
+                     file status (string-trim (buffer-string)))))
+          (unless (emacs-everywhere--osascript-readable-p compiled)
+            (error "Compiler produced an unreadable AppleScript helper: %s" file))
+          ;; Remove the old resource fork as well as the file's data fork.
+          (when (file-exists-p file)
+            (delete-file file))
+          (rename-file compiled file))
+      (when (file-exists-p compiled)
+        (delete-file compiled)))))
+
 (defun emacs-everywhere--ensure-oscascript-compiled (&optional force)
-  "Ensure that compiled oscascript files are present.
+  "Ensure that compiled oscascript files are present and readable.
 Will always compile when FORCE is non-nil."
   (let ((default-directory emacs-everywhere--dir))
-    (unless (and (file-exists-p "app-name")
-                 (file-exists-p "window-geometry")
-                 (file-exists-p "window-title")
-                 (not force))
+    (unless (and (not force)
+                 (cl-every #'emacs-everywhere--osascript-readable-p
+                           '("app-name" "window-geometry" "window-title")))
       (let ((app-name
              "tell application \"System Events\"
     set frontAppName to name of first application process whose frontmost is true
@@ -752,13 +777,7 @@ return windowTitle"))
         (dolist (script `(("app-name" . ,app-name)
                           ("window-geometry" . ,window-geometry)
                           ("window-title" . ,window-title)))
-          (write-region (cdr script) nil (concat (car script) ".applescript"))
-          ;; `osacompile' does not truncate an existing output file, so a stale
-          ;; or corrupt script would survive recompilation; remove it first.
-          (when (file-exists-p (car script))
-            (delete-file (car script)))
-          (shell-command (format "osacompile -o %s %s"
-                                 (car script) (concat (car script) ".applescript"))))))))
+          (emacs-everywhere--compile-osascript (car script) (cdr script)))))))
 
 (defun emacs-everywhere--app-info-windows ()
   "Return information on the active window, on Windows."
